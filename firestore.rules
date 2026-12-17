@@ -1,6 +1,45 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users/{uid}/savedSets/{setId}
+// Fields:
+//   - name: string (required, non-empty / contains non-whitespace)
+//   - inputs: map (required, normalized retirement plan inputs)
+//   - revision: int (required, >= 1, starts at 1, increments by 1 on inputs save)
+//   - lastOpenedAt: timestamp (required, server time on create and open)
+//
+// Collection: sharedPlans/{shareId}
+// Fields:
+//   - ownerUid: string (required, == auth.uid on create, immutable on update)
+//   - ownerEmail: string (required, lowercase verified auth email on create;
+//                         immutable or matching verified auth email on update)
+//   - ownerName: string (required, <= 120 chars, may be empty)
+//   - sourceSetId: string (required, non-empty, <= 128 chars, immutable on update)
+//   - name: string (required, non-empty, <= 200 chars)
+//   - inputs: map (required, same schema as savedSets inputs)
+//   - sharedWith: list<string> (required, 1..20 lowercase recipient emails,
+//                               must not contain ownerEmail)
+//   - updatedAt: timestamp (required, == request.time on create and update)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isAuthenticated()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true;
+    }
+
     function ownsSets(uid) {
       return request.auth != null && request.auth.uid == uid;
     }
@@ -42,11 +81,82 @@ service cloud.firestore {
           && updated.revision == resource.data.revision + 1);
     }
 
+    function isValidRecipientEmail(value) {
+      return value is string
+        && value.size() >= 3
+        && value.size() <= 320
+        && value == value.lower()
+        && value.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidSharedWithItem(list, index) {
+      return list.size() <= index || isValidRecipientEmail(list[index]);
+    }
+
+    function isValidSharedWith(list, ownerEmail) {
+      return list is list
+        && list.size() >= 1
+        && list.size() <= 20
+        && !(ownerEmail in list)
+        && isValidSharedWithItem(list, 0) && isValidSharedWithItem(list, 1)
+        && isValidSharedWithItem(list, 2) && isValidSharedWithItem(list, 3)
+        && isValidSharedWithItem(list, 4) && isValidSharedWithItem(list, 5)
+        && isValidSharedWithItem(list, 6) && isValidSharedWithItem(list, 7)
+        && isValidSharedWithItem(list, 8) && isValidSharedWithItem(list, 9)
+        && isValidSharedWithItem(list, 10) && isValidSharedWithItem(list, 11)
+        && isValidSharedWithItem(list, 12) && isValidSharedWithItem(list, 13)
+        && isValidSharedWithItem(list, 14) && isValidSharedWithItem(list, 15)
+        && isValidSharedWithItem(list, 16) && isValidSharedWithItem(list, 17)
+        && isValidSharedWithItem(list, 18) && isValidSharedWithItem(list, 19);
+    }
+
+    // sharedPlans/{shareId} stores a live read-only copy of an owner's saved plan
+    // shared privately with specific verified Google accounts.
+    function isValidSharedPlan(data) {
+      let fields = [
+        'ownerUid', 'ownerEmail', 'ownerName', 'sourceSetId',
+        'name', 'inputs', 'sharedWith', 'updatedAt'
+      ];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+        && data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 320
+        && data.ownerEmail == data.ownerEmail.lower()
+        && data.ownerName is string && data.ownerName.size() <= 120
+        && data.sourceSetId is string && data.sourceSetId.size() <= 128
+        && data.sourceSetId.matches('(?s).*\\S.*') && !data.sourceSetId.matches('(?s).*/.*')
+        && data.name is string && data.name.size() <= 200 && data.name.matches('(?s).*\\S.*')
+        && isValidInputs(data.inputs)
+        && isValidSharedWith(data.sharedWith, data.ownerEmail)
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
     match /users/{uid}/savedSets/{setId} {
       allow read, delete: if ownsSets(uid);
       allow create: if ownsSets(uid) && isValidSet(request.resource.data)
         && request.resource.data.revision == 1 && request.resource.data.lastOpenedAt == request.time;
       allow update: if ownsSets(uid) && isValidSet(request.resource.data) && isValidUpdate();
+    }
+
+    match /sharedPlans/{shareId} {
+      allow read: if isAuthenticated() && (
+        resource.data.ownerUid == request.auth.uid
+        || (hasVerifiedEmail() && request.auth.token.email.lower() in resource.data.sharedWith)
+      );
+      allow create: if hasVerifiedEmail()
+        && isValidSharedPlan(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerEmail == request.auth.token.email.lower();
+      allow update: if isAuthenticated()
+        && resource.data.ownerUid == request.auth.uid
+        && isValidSharedPlan(request.resource.data)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.sourceSetId == resource.data.sourceSetId
+        && (
+          request.resource.data.ownerEmail == resource.data.ownerEmail
+          || (hasVerifiedEmail() && request.resource.data.ownerEmail == request.auth.token.email.lower())
+        );
+      allow delete: if isAuthenticated()
+        && resource.data.ownerUid == request.auth.uid;
     }
 
     match /{document=**} {

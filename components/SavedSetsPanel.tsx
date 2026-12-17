@@ -1,22 +1,34 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { SavedSetControls } from '../hooks/useSavedSets';
+import type { SharedPlansControls } from '../hooks/useSharedPlans';
 import type { SavedSet, SavedSetCursor } from '../services/savedSets';
+import type { SharedPlan } from '../services/sharedPlans';
 import type { FinancialPlan, Language } from '../types';
 import { t } from '../utils/locales';
 import type { SetDraft } from '../utils/savedSetDrafts';
+import { ShareSetContent } from './ShareSetContent';
 
 type Dialog = { kind: 'list' } | { kind: 'new' } | { kind: 'rename'; set: SavedSet } |
-  { kind: 'delete'; set: SavedSet } | { kind: 'discard'; draft: SetDraft };
+  { kind: 'delete'; set: SavedSet } | { kind: 'discard'; draft: SetDraft } | { kind: 'share'; set: SavedSet };
 
 const button = 'rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50';
 const primary = 'rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50';
 const danger = 'rounded-lg bg-red-700 px-3 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-50';
 
-export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
+function ownerDisplay(plan: SharedPlan): string {
+  return plan.ownerName && plan.ownerName !== plan.ownerEmail
+    ? `${plan.ownerName} (${plan.ownerEmail})`
+    : plan.ownerEmail;
+}
+
+export function SavedSetsPanel({ controls, shared, guestPlan, lang, prepare, onExitShared, onImportShared }: {
   controls: SavedSetControls;
+  shared: SharedPlansControls;
   guestPlan?: FinancialPlan;
   lang: Language;
   prepare: () => void;
+  onExitShared: () => void;
+  onImportShared: (plan: SharedPlan) => void;
 }) {
   const [mode, setMode] = useState<Dialog | null>(null);
   const [name, setName] = useState('');
@@ -29,7 +41,9 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
   const titleId = useId();
   const nameId = useId();
   const { workspace, entries, loading, busy, error, page, listVersion } = controls;
+  const { refreshSharedWithMe } = shared;
   const pickerOpen = mode?.kind === 'list';
+  const dialogBusy = busy || shared.busy;
   const blocked = loading || busy;
   const nameForm = mode?.kind === 'new' || mode?.kind === 'rename';
   const confirmation = mode?.kind === 'delete' || mode?.kind === 'discard';
@@ -59,6 +73,11 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
     return () => { active = false; };
   }, [page, pickerOpen, listRetry, listVersion]);
 
+  useEffect(() => {
+    if (!pickerOpen) return;
+    void refreshSharedWithMe();
+  }, [pickerOpen, refreshSharedWithMe]);
+
   async function loadMore() {
     if (!page || !cursor || listing) return;
     setListing(true);
@@ -80,21 +99,33 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
 
   function nameNewSet() {
     prepare();
+    onExitShared();
     setName(workspace.draft.plan.planName);
     setMode({ kind: 'new' });
   }
 
   function startDraft(plan?: FinancialPlan) {
     prepare();
+    onExitShared();
     controls.createDraft(plan);
     close();
   }
 
+  function openShareModal(set: SavedSet) {
+    prepare();
+    shared.clearShareError();
+    setMode({ kind: 'share', set });
+  }
+
   const activeEntry = entries.find(entry => entry.draft.stamp === workspace.draft.stamp);
+  const activeShare = workspace.saved ? shared.ownedBySetId[workspace.saved.id] : undefined;
   const deleteHasDraft = mode?.kind === 'delete' && entries.some(entry => entry.draft.setId === mode.set.id);
-  const dialogError = error && !pickerOpen ? label(error) : null;
+  const deleteIsShared = mode?.kind === 'delete' && Boolean(shared.ownedBySetId[mode.set.id]);
+  const dialogError = error && !pickerOpen && mode?.kind !== 'share' ? label(error) : null;
   const title = mode?.kind === 'rename' ? label('set_rename') : mode?.kind === 'delete' ? label('set_delete') :
-    mode?.kind === 'discard' ? label('draft_discard') : nameForm ? label('set_save_new') : label('saved_sets');
+    mode?.kind === 'discard' ? label('draft_discard') :
+      mode?.kind === 'share' ? label('share_title').replace('{name}', () => mode.set.plan.planName) :
+        nameForm ? label('set_save_new') : label('saved_sets');
 
   return (
     <section className="space-y-2" aria-label={label('saved_sets')}>
@@ -120,10 +151,16 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
             if (!workspace.saved) nameNewSet();
             else {
               prepare();
+              onExitShared();
               void controls.save();
             }
           }}>{label('set_save')}</button>
           <button type="button" className={button} disabled={blocked} onClick={nameNewSet}>{label('set_save_new')}</button>
+          {workspace.saved && (
+            <button type="button" className={button} disabled={blocked} onClick={() => openShareModal(workspace.saved!)}>
+              {activeShare ? `${label('share')} (${activeShare.sharedWith.length})` : label('share')}
+            </button>
+          )}
         </div>
       </div>
       {workspace.conflict && (
@@ -142,13 +179,13 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
         </div>
       )}
       <dialog ref={modal} aria-labelledby={titleId}
-        onClose={close} onCancel={event => { if (busy) event.preventDefault(); }}
+        onClose={close} onCancel={event => { if (dialogBusy) event.preventDefault(); }}
         className="m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-xl overflow-auto rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-xl backdrop:bg-slate-900/50 sm:p-6">
         {mode && (
           <>
             <div className="mb-4 flex items-start justify-between gap-3">
-              <h2 id={titleId} className="text-lg font-semibold">{title}</h2>
-              <button type="button" className={button} disabled={busy} onClick={close}>{label('close')}</button>
+              <h2 id={titleId} className="min-w-0 break-words text-lg font-semibold">{title}</h2>
+              <button type="button" className={button} disabled={dialogBusy} onClick={close}>{label('close')}</button>
             </div>
             {pickerOpen && (
               <div className="space-y-4">
@@ -167,33 +204,42 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
                 {!listing && !listError && sets.length === 0 && <p className="text-sm text-slate-600">{label('set_empty')}</p>}
                 {sets.length > 0 && (
                   <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 px-3">
-                    {sets.map(set => (
-                      <li key={set.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                        <div className="min-w-0 break-words">
-                          <div className="font-medium">{set.plan.planName}</div>
-                          <div className="text-xs text-slate-600">
-                            {workspace.saved?.id === set.id && label('set_current')}
-                            {workspace.saved?.id === set.id && entries.some(entry => entry.draft.setId === set.id) ? ' · ' : ''}
-                            {entries.some(entry => entry.draft.setId === set.id) && label('unsaved_changes')}
+                    {sets.map(set => {
+                      const shareRecord = shared.ownedBySetId[set.id];
+                      const meta: string[] = [];
+                      if (workspace.saved?.id === set.id) meta.push(label('set_current'));
+                      if (entries.some(entry => entry.draft.setId === set.id)) meta.push(label('unsaved_changes'));
+                      if (shareRecord) meta.push(`${label('shared_badge')} (${shareRecord.sharedWith.length})`);
+                      return (
+                        <li key={set.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                          <div className="min-w-0 break-words">
+                            <div className="font-medium">{set.plan.planName}</div>
+                            {meta.length > 0 && (
+                              <div className="text-xs text-slate-600">{meta.join(' · ')}</div>
+                            )}
                           </div>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          <button type="button" className={button} disabled={busy} onClick={async () => {
-                            prepare();
-                            if (await controls.open(set.id)) close();
-                          }}>{label('set_open')}</button>
-                          <button type="button" className={button} disabled={busy} onClick={() => {
-                            controls.clearError();
-                            setName(set.plan.planName);
-                            setMode({ kind: 'rename', set });
-                          }}>{label('set_rename')}</button>
-                          <button type="button" className={button} disabled={busy} onClick={() => {
-                            controls.clearError();
-                            setMode({ kind: 'delete', set });
-                          }}>{label('set_delete')}</button>
-                        </div>
-                      </li>
-                    ))}
+                          <div className="flex flex-wrap gap-1">
+                            <button type="button" className={button} disabled={busy} onClick={async () => {
+                              prepare();
+                              onExitShared();
+                              if (await controls.open(set.id)) close();
+                            }}>{label('set_open')}</button>
+                            <button type="button" className={button} disabled={busy} onClick={() => openShareModal(set)}>
+                              {label('share')}
+                            </button>
+                            <button type="button" className={button} disabled={busy} onClick={() => {
+                              controls.clearError();
+                              setName(set.plan.planName);
+                              setMode({ kind: 'rename', set });
+                            }}>{label('set_rename')}</button>
+                            <button type="button" className={button} disabled={busy} onClick={() => {
+                              controls.clearError();
+                              setMode({ kind: 'delete', set });
+                            }}>{label('set_delete')}</button>
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
                 {cursor && <button type="button" className={button} disabled={listing || busy} onClick={() => void loadMore()}>{label('load_more')}</button>}
@@ -210,6 +256,7 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
                           <div className="flex flex-wrap gap-1">
                             <button type="button" className={button} disabled={busy} onClick={() => {
                               prepare();
+                              onExitShared();
                               controls.resume(draft);
                               close();
                             }}>{label('draft_resume')}</button>
@@ -223,7 +270,56 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
                     </ul>
                   </div>
                 )}
+                <div>
+                  <h3 className="mb-1 text-sm font-semibold">{label('shared_with_me')}</h3>
+                  {shared.loadingSharedWithMe && (
+                    <p className="text-sm text-slate-600" role="status">{label('shared_with_me_loading')}</p>
+                  )}
+                  {shared.sharedWithMeError && (
+                    <div className="flex flex-wrap items-center gap-2 text-sm text-red-700" role="alert">
+                      {label('cloud_error')}
+                      <button type="button" className={button} onClick={() => void shared.refreshSharedWithMe()}>{label('retry')}</button>
+                    </div>
+                  )}
+                  {!shared.loadingSharedWithMe && !shared.sharedWithMeError && shared.sharedWithMe.length === 0 && (
+                    <p className="text-sm text-slate-600">{label('shared_with_me_empty')}</p>
+                  )}
+                  {shared.sharedWithMe.length > 0 && (
+                    <ul className="divide-y divide-slate-100 rounded-lg border border-blue-100 bg-blue-50/40 px-3">
+                      {shared.sharedWithMe.map(item => (
+                        <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                          <div className="min-w-0 break-words">
+                            <div className="font-medium text-slate-900">{item.plan.planName}</div>
+                            <div className="break-all text-xs text-slate-600">
+                              {label('shared_by').replace('{owner}', () => ownerDisplay(item))}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            <button type="button" className={button} disabled={busy} onClick={() => {
+                              prepare();
+                              shared.viewSharedPlan(item);
+                              close();
+                            }}>{label('shared_view')}</button>
+                            <button type="button" className={primary} disabled={busy} onClick={() => {
+                              prepare();
+                              onImportShared(item);
+                              close();
+                            }}>{label('shared_import_copy')}</button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
+            )}
+            {mode.kind === 'share' && (
+              <ShareSetContent
+                set={mode.set}
+                hasUnsavedChanges={workspace.saved?.id === mode.set.id && workspace.dirty}
+                shared={shared}
+                lang={lang}
+              />
             )}
             {nameForm && (
               <form className="space-y-3" onSubmit={async event => {
@@ -251,6 +347,7 @@ export function SavedSetsPanel({ controls, guestPlan, lang, prepare }: {
                   ? label('set_delete_confirm').replace('{name}', () => mode.set.plan.planName)
                   : label('draft_discard_confirm').replace('{name}', () => mode.draft.plan.planName || label('set_untitled'))}</p>
                 {deleteHasDraft && <p className="text-sm text-slate-600">{label('set_delete_draft')}</p>}
+                {deleteIsShared && <p className="text-sm text-slate-600">{label('set_delete_shared')}</p>}
                 {dialogError && <p className="text-sm text-red-700" role="alert">{dialogError}</p>}
                 <div className="flex justify-end gap-2">
                   <button type="button" className={button} disabled={busy} onClick={close}>{label('cancel')}</button>
