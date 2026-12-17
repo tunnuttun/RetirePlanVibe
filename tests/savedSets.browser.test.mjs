@@ -31,7 +31,7 @@ async function editAge(page, value) {
   await age(page).blur();
 }
 
-async function signIn(page, address) {
+async function signIn(page, address, { waitForPicker = true } = {}) {
   const opening = page.waitForEvent('popup');
   await button(page, 'Sign in with Google').click();
   const popup = await opening;
@@ -45,7 +45,7 @@ async function signIn(page, address) {
     await popup.locator('#sign-in').click();
   }
   await button(page, 'Sign out').waitFor();
-  await picker(page).waitFor();
+  if (waitForPicker) await picker(page).waitFor();
 }
 
 async function saveAs(page, title) {
@@ -312,7 +312,7 @@ test('owner can share a saved set live by email and link, and recipients can vie
   const direct = await directContext.newPage();
   await direct.goto(shareUrl);
   await direct.getByText(/Someone shared a retirement plan with you/).waitFor();
-  await signIn(direct, wifeEmail);
+  await signIn(direct, wifeEmail, { waitForPicker: false });
   await direct.getByText('Live read-only view', { exact: true }).waitFor();
   await goToInputs(direct);
   await ageIs(direct, 47);
@@ -321,7 +321,7 @@ test('owner can share a saved set live by email and link, and recipients can vie
   const strangerContext = await browser.newContext();
   const stranger = await strangerContext.newPage();
   await stranger.goto(shareUrl);
-  await signIn(stranger, strangerEmail);
+  await signIn(stranger, strangerEmail, { waitForPicker: false });
   await stranger.getByText(/This shared plan is unavailable or not shared with/).waitFor();
 
   // Owner stops sharing; link no longer works.
