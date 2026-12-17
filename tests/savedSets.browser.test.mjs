@@ -251,3 +251,90 @@ test('warns before signing out when browser storage cannot keep a draft', async 
   await button(page, 'Sign out').click();
   await button(page, 'Sign in with Google').waitFor();
 });
+
+test('owner can share a saved set live by email and link, and recipients can view and import a copy', async () => {
+  const ownerEmail = 'share-owner@example.com';
+  const wifeEmail = 'share-wife@example.com';
+  const strangerEmail = 'share-stranger@example.com';
+
+  const ownerContext = await browser.newContext();
+  const owner = await ownerContext.newPage();
+  await owner.goto(url);
+  await signIn(owner, ownerEmail);
+  await goToInputs(owner);
+  await editAge(owner, 40);
+  await saveAs(owner, 'Family Plan');
+
+  await button(owner, 'Share').click();
+  await dialog(owner).getByLabel('Recipient’s Google email').fill(ownerEmail);
+  await button(dialog(owner), 'Add').click();
+  await dialog(owner).getByText('You already own this plan.').waitFor();
+
+  await dialog(owner).getByLabel('Recipient’s Google email').fill(wifeEmail.toUpperCase());
+  await button(dialog(owner), 'Add').click();
+  await dialog(owner).getByText(wifeEmail, { exact: true }).waitFor();
+  const shareUrl = await dialog(owner).getByLabel('Share link').inputValue();
+  assert.match(shareUrl, /\?share=/);
+  await button(dialog(owner), 'Close').click();
+
+  // Recipient finds the plan inside the app under "Shared with me" and views live updates.
+  const wifeContext = await browser.newContext();
+  const wife = await wifeContext.newPage();
+  await wife.goto(url);
+  await signIn(wife, wifeEmail);
+  await picker(wife).click();
+  await dialog(wife).getByRole('heading', { name: 'Shared with me' }).waitFor();
+  const sharedRow = dialog(wife).getByRole('listitem').filter({ hasText: 'Family Plan' });
+  await button(sharedRow, 'View').click();
+  await dialog(wife).waitFor({ state: 'hidden' });
+  await wife.getByText('Live read-only view', { exact: true }).waitFor();
+  await goToInputs(wife);
+  await ageIs(wife, 40);
+  assert.equal(await age(wife).isDisabled(), true);
+
+  // Owner updates the saved plan; recipient refreshes and sees the live update.
+  await editAge(owner, 47);
+  await button(owner, 'Save').click();
+  await owner.getByText('Unsaved changes', { exact: true }).waitFor({ state: 'hidden' });
+  await button(wife, 'Refresh').click();
+  await ageIs(wife, 47);
+
+  // Recipient imports a copy and edits it independently.
+  await button(wife, 'Import copy').click();
+  await wife.getByText('Live read-only view', { exact: true }).waitFor({ state: 'hidden' });
+  await ageIs(wife, 47);
+  assert.equal(await age(wife).isDisabled(), false);
+  await editAge(wife, 48);
+  await saveAs(wife, 'Wife Copy');
+
+  // Direct link flow: guest opens share link, signs in, and immediately views the live plan.
+  const directContext = await browser.newContext();
+  const direct = await directContext.newPage();
+  await direct.goto(shareUrl);
+  await direct.getByText(/Someone shared a retirement plan with you/).waitFor();
+  await signIn(direct, wifeEmail);
+  await direct.getByText('Live read-only view', { exact: true }).waitFor();
+  await goToInputs(direct);
+  await ageIs(direct, 47);
+
+  // Unauthorized user opening the share link is blocked.
+  const strangerContext = await browser.newContext();
+  const stranger = await strangerContext.newPage();
+  await stranger.goto(shareUrl);
+  await signIn(stranger, strangerEmail);
+  await stranger.getByText(/This shared plan is unavailable or not shared with/).waitFor();
+
+  // Owner stops sharing; link no longer works.
+  await owner.getByRole('button', { name: 'Share (1)', exact: true }).click();
+  await button(dialog(owner), 'Stop sharing').click();
+  await dialog(owner).getByText('Not shared with anyone yet.').waitFor();
+  await button(dialog(owner), 'Close').click();
+
+  await direct.reload();
+  await direct.getByText(/This shared plan is unavailable or not shared with/).waitFor();
+
+  await ownerContext.close();
+  await wifeContext.close();
+  await directContext.close();
+  await strangerContext.close();
+});

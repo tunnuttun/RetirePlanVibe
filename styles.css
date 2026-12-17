@@ -19,3 +19,17 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+input.share-email-input:user-invalid {
+  border-color: #b91c1c;
+  background-color: #fef2f2;
+}

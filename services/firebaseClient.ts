@@ -39,6 +39,7 @@ export const auth = getAuth(app);
 export const firestore = getFirestore(app);
 export { getRedirectResult, onAuthStateChanged, signOut };
 export { savedSetsFor } from './savedSets';
+export { sharedPlansFor } from './sharedPlans';
 
 if (emulated) {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
